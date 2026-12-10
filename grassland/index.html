@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Grassland: blades, wind and cost</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #0b1220; }
+  canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+  #overlay { pointer-events: none; }
+
+  /* One dark HUD material for the panel, the cue and the speaker. Styles go by kind of control (switch, slider,
+     pop-up, section, button, note) so controls added later into #panel take them on. */
+  :root {
+    interpolate-size: allow-keywords;
+    --label: rgba(255, 255, 255, 0.94); --label2: rgba(235, 235, 245, 0.64); --label3: rgba(235, 235, 245, 0.4);
+    --fill: rgba(120, 120, 128, 0.3); --fill-hi: rgba(120, 120, 128, 0.42); --sep: rgba(255, 255, 255, 0.11);
+    --accent: #e2c36f; --ring: rgba(226, 195, 111, 0.6);
+    --ease: cubic-bezier(0.32, 0.72, 0, 1);
+    --mat-bg: rgba(26, 29, 34, 0.5);
+    --mat-blur: blur(26px) saturate(160%) brightness(0.86);
+    --mat-edge: inset 0 0 0 0.5px rgba(255, 255, 255, 0.16), inset 0 1px 0 rgba(255, 255, 255, 0.07),
+      0 0 0 0.5px rgba(0, 0, 0, 0.28), 0 10px 30px rgba(0, 0, 0, 0.24), 0 2px 6px rgba(0, 0, 0, 0.14);
+  }
+  #panel {
+    position: fixed; top: 14px; left: 14px; width: 236px; padding: 10px 12px 12px; box-sizing: content-box;
+    color: var(--label); font: 12px/1.35 system-ui, -apple-system, "SF Pro Text", "Helvetica Neue", sans-serif;
+    -webkit-font-smoothing: antialiased; font-variant-numeric: tabular-nums; user-select: none; color-scheme: dark;
+    background: var(--mat-bg); backdrop-filter: var(--mat-blur); -webkit-backdrop-filter: var(--mat-blur);
+    box-shadow: var(--mat-edge); border-radius: 14px;
+    /* stops above the speaker (bottom left); a short window scrolls the panel instead */
+    max-height: calc(100vh - 100px); overflow-y: auto; scrollbar-width: thin; scrollbar-color: rgba(255,255,255,0.25) transparent;
+  }
+  @supports (corner-shape: squircle) { #panel { corner-shape: superellipse(1.6); border-radius: 18px; } }
+  #panel header { display: flex; justify-content: space-between; align-items: center; min-height: 22px; }
+  #panel h1 { font-size: 13px; font-weight: 600; letter-spacing: -0.005em; margin: 0; }
+  #fold { width: 22px; height: 22px; padding: 0; border: 0; border-radius: 50%; color: var(--label2); background: var(--fill);
+    display: grid; place-items: center; }
+  #fold svg { width: 10px; height: 10px; transition: rotate 0.32s var(--ease); }
+  #fold svg path { fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+  #panel.folded #fold svg { rotate: 180deg; }
+  /* hidden, not clip: a clipped body still holds the panel open in Chrome; the side room keeps focus rings whole */
+  #panel .body { margin: 0 -6px; padding: 10px 6px 0; overflow: hidden; height: auto;
+    transition: height 0.34s var(--ease), opacity 0.24s ease, visibility 0s; }
+  #panel.folded .body { height: 0; padding-top: 0; opacity: 0; visibility: hidden;
+    transition: height 0.3s var(--ease), padding-top 0.3s var(--ease), opacity 0.16s ease, visibility 0s 0.3s; }
+
+  /* buttons: a quiet fill, a little give on press */
+  #panel button { cursor: pointer; transition: scale 0.14s ease, background-color 0.18s ease, opacity 0.18s ease; }
+  #panel button:hover { background-color: var(--fill-hi); }
+  #panel button:active, :root #soundBtn:active { scale: 0.94; }
+
+  /* segmented control: one thumb slides under the chosen view */
+  .views { position: relative; display: grid; grid-template-columns: repeat(3, 1fr); padding: 2px; margin-bottom: 12px;
+    background: var(--fill); border-radius: 9px; --seg: 0; }
+  .views::before { content: ""; position: absolute; top: 2px; bottom: 2px; left: 2px; width: calc((100% - 4px) / 3);
+    border-radius: 7px; background: #5e5e63; box-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.12), 0 2px 6px rgba(0, 0, 0, 0.22), inset 0 0.5px 0 rgba(255, 255, 255, 0.12);
+    translate: calc(var(--seg) * 100%) 0; }
+  #panel.ready .views::before { transition: translate 0.3s var(--ease); }
+  .views button { position: relative; font: inherit; font-weight: 500; color: inherit; padding: 4px 0; border: 0; border-radius: 7px;
+    background: none; }
+  #panel .views button:hover { background: none; }
+  .views button:not(.on):hover { color: var(--label); opacity: 0.8; }
+  #panel .views button:active { scale: 1; opacity: 0.55; }
+
+  /* live numbers: label quiet, value bright, numerals fixed width */
+  dl { display: grid; grid-template-columns: 1fr auto; gap: 2px 8px; margin: 0 0 12px; }
+  dt { color: var(--label2); white-space: nowrap; } dd { margin: 0; text-align: right; white-space: nowrap; }
+  dd.wide { grid-column: 1 / -1; margin-top: -2px; color: var(--label); }
+  dd.big { font-size: 15px; font-weight: 500; letter-spacing: -0.01em; }
+
+  /* rows: name on the left, its value or control on the right */
+  label.dial { display: block; margin: 8px 0 4px; }
+  label.dial span { float: right; color: var(--label2); }
+  label.row { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin: 7px 0; }
+  #panel label:has(> input[type=checkbox]) { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin: 7px 0; }
+  #panel label > input[type=checkbox] { order: 2; }
+  #panel label { text-wrap: pretty; }
+
+  /* switch */
+  #panel input[type=checkbox] { appearance: none; -webkit-appearance: none; flex: none; position: relative; margin: 0;
+    width: 32px; height: 19px; border-radius: 10px; background: rgba(120, 120, 128, 0.4); cursor: pointer;
+    transition: background-color 0.22s ease; }
+  #panel input[type=checkbox]::before { content: ""; position: absolute; top: 2px; left: 2px; width: 15px; height: 15px; border-radius: 8px;
+    background: #fff; box-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.08), 0 2px 4px rgba(0, 0, 0, 0.28);
+    transition: translate 0.26s var(--ease), width 0.16s ease; }
+  #panel input[type=checkbox]:checked { background: var(--accent); }
+  #panel input[type=checkbox]:checked::before { translate: 13px 0; }
+  #panel input[type=checkbox]:active::before { width: 19px; }
+  #panel input[type=checkbox]:checked:active::before { translate: 9px 0; }
+
+  /* slider: thin track, filled to the thumb (panel.js keeps --f, 0..1), plain round thumb */
+  #panel input[type=range] { -webkit-appearance: none; appearance: none; display: block; width: 100%; height: 20px; margin: 2px 0 0;
+    background: none; cursor: pointer; --f: 0.5; }
+  #panel input[type=range]::-webkit-slider-runnable-track { height: 4px; border-radius: 2px;
+    background: linear-gradient(to right, var(--accent) calc(9px + (100% - 18px) * var(--f)), rgba(255, 255, 255, 0.17) 0); }
+  #panel input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 18px; height: 18px; margin-top: -7px; border-radius: 50%;
+    background: #fff; box-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.1), 0 2px 5px rgba(0, 0, 0, 0.32); transition: scale 0.14s ease, box-shadow 0.14s ease; }
+  #panel input[type=range]:active::-webkit-slider-thumb { scale: 1.12; }
+  #panel input[type=range]::-moz-range-track { height: 4px; border-radius: 2px; background: rgba(255, 255, 255, 0.17); }
+  #panel input[type=range]::-moz-range-progress { height: 4px; border-radius: 2px; background: var(--accent); }
+  #panel input[type=range]::-moz-range-thumb { width: 18px; height: 18px; border: 0; border-radius: 50%; background: #fff;
+    box-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.1), 0 2px 5px rgba(0, 0, 0, 0.32); }
+
+  /* pop-up button: the system menu opens from it */
+  #panel select { appearance: none; -webkit-appearance: none; min-width: 0; font: inherit; font-weight: 500; color: var(--label);
+    padding: 3px 24px 3px 8px; border: 0; border-radius: 6px; cursor: pointer;
+    background: var(--fill) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 12'%3E%3Cpath d='M1.6 4.4 4 2l2.4 2.4M1.6 7.6 4 10l2.4-2.4' fill='none' stroke='%23ebebf5' stroke-opacity='.75' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") no-repeat right 7px center / 7px 11px;
+    box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.08), 0 0.5px 1px rgba(0, 0, 0, 0.2); transition: background-color 0.18s ease; }
+  #panel select:hover { background-color: var(--fill-hi); }
+  #panel select option { background: #2a2c31; color: #fff; }
+
+  /* sections: a hairline, a title, a chevron that turns; the content opens and closes softly */
+  #panel details { margin-top: 10px; border-top: 0.5px solid var(--sep); padding-top: 2px; }
+  #panel summary { list-style: none; display: flex; align-items: center; gap: 6px; padding: 6px 0 4px; cursor: pointer;
+    font-weight: 600; color: var(--label); border-radius: 5px; }
+  #panel summary::-webkit-details-marker { display: none; }
+  #panel summary::after { content: ""; margin-left: auto; width: 10px; height: 10px; background: var(--label2);
+    -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'%3E%3Cpath d='M3.5 1.8 6.7 5 3.5 8.2' fill='none' stroke='%23000' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / contain no-repeat;
+    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'%3E%3Cpath d='M3.5 1.8 6.7 5 3.5 8.2' fill='none' stroke='%23000' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / contain no-repeat;
+    transition: rotate 0.3s var(--ease); }
+  #panel details[open] > summary::after { rotate: 90deg; }
+  #panel summary:hover::after { background: var(--label); }
+  #panel details::details-content { block-size: 0; opacity: 0; overflow: clip; overflow-clip-margin: 6px;
+    transition: block-size 0.32s var(--ease), opacity 0.22s ease, content-visibility 0.32s allow-discrete; }
+  #panel details[open]::details-content { block-size: auto; opacity: 1; }
+  #panel details label { margin: 7px 0; }
+
+  /* small note text */
+  #panel .hint, #panel .note, #panel small { display: block; font-size: 11px; color: var(--label3); margin-top: 10px; text-wrap: balance; }
+
+  #panel a { color: inherit; text-decoration: underline; text-decoration-color: var(--label3); text-underline-offset: 2px; }
+  #panel a:hover { color: var(--label); }
+
+  /* keyboard focus: a soft ring in the accent, only for the keyboard */
+  #panel :focus { outline: none; }
+  #panel :focus-visible, #soundBtn:focus-visible { outline: 3px solid var(--ring); outline-offset: 1px; }
+  #panel input[type=range]:focus-visible { outline: none; }
+  #panel input[type=range]:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.1), 0 2px 5px rgba(0, 0, 0, 0.32), 0 0 0 4px var(--ring); }
+  #panel input[type=range]:focus-visible::-moz-range-thumb { box-shadow: 0 0 0 4px var(--ring); }
+
+  /* the speaker (drawn by sound.js) in the same material; its glyph brightens when the sound is on */
+  :root #soundBtn { color: var(--label2); background: var(--mat-bg); border: 0; box-shadow: var(--mat-edge); opacity: 1;
+    backdrop-filter: var(--mat-blur); -webkit-backdrop-filter: var(--mat-blur);
+    transition: scale 0.14s ease, color 0.2s ease; }
+  :root #soundBtn:hover, :root #soundBtn.on { color: var(--label); opacity: 1; }
+
+  @media (prefers-reduced-motion: reduce) {
+    #panel, #panel *, #panel *::before, #panel *::after, #panel details::details-content, #soundBtn {
+      transition-duration: 0s !important; transition-delay: 0s !important; }
+    #panel button:active, :root #soundBtn:active, #panel input[type=range]:active::-webkit-slider-thumb { scale: 1; }
+  }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "./vendor/three/build/three.module.min.js",
+  "three/addons/": "./vendor/three/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<canvas id="gl"></canvas>
+<canvas id="overlay"></canvas>
+<div id="panel">
+  <header><h1>Grassland</h1><button id="fold" title="Fold" aria-expanded="true"><svg viewBox="0 0 10 10" aria-hidden="true"><path d="M2 6.3 5 3.3l3 3"/></svg></button></header>
+  <div class="body">
+    <div class="views" role="group" aria-label="View">
+      <button data-view="field">Field</button>
+      <button data-view="blade">One blade</button>
+      <button data-view="wind">Wind map</button>
+    </div>
+    <dl>
+      <dt>Frames a second</dt><dd class="big" id="sFps">–</dd>
+      <dt>Blades drawn</dt><dd class="big" id="sBlades">–</dd>
+      <dt>Triangles</dt><dd id="sTris">–</dd>
+      <dt>Draw calls</dt><dd id="sCalls">–</dd>
+      <dt>Our work per frame</dt><dd id="sCpu">–</dd>
+      <dt>Wind now</dt><dd id="sWind">–</dd>
+      <dt>Blades reach</dt><dd id="sReach">–</dd>
+      <dt>Tiles, near to far</dt><dd></dd><dd class="wide" id="sTiles">–</dd>
+      <dt>Pixels</dt><dd id="sPix">–</dd>
+      <dt>Detail</dt><dd id="sDetail">–</dd>
+    </dl>
+    <label class="row">Wind <select id="style">
+      <option value="0">earlier, simpler wind</option>
+      <option value="1">springy, steady wind</option>
+      <option value="2">springy, wind rises and falls</option>
+      <option value="3">rises and falls, with swirl</option>
+    </select></label>
+    <label class="dial">Wind strength <span id="windVal"></span><input id="wind" type="range" min="0" max="200"></label>
+    <label class="dial">Wind speed <span id="speedVal"></span><input id="speed" type="range" min="40" max="200"></label>
+    <label class="row">Detail <select id="detail"></select></label>
+    <label class="row">Blades reach <select id="reach"><option value="0">auto</option><option value="60">60 m</option><option value="90">90 m</option><option value="150">150 m</option></select></label>
+    <label class="row check"><input type="checkbox" id="air"> Petals and a plastic bag in the air</label>
+    <label class="row check"><input type="checkbox" id="cloudShadow"> Cloud shadows on the land</label>
+    <label class="row check"><input type="checkbox" id="prism"> Colour where sun breaks through</label>
+    <label class="dial">Its strength <span id="prismVal"></span><input id="prismK" type="range" min="0" max="200"></label>
+    <label class="dial">Density <span id="densVal"></span><input id="density" type="range" min="0" max="1000"></label>
+    <details>
+      <summary>How it is drawn</summary>
+      <label><input type="checkbox" id="optLod"> Fewer vertices far away <span style="white-space: nowrap">(13 / 5 / 3)</span></label>
+      <label><input type="checkbox" id="optFalloff"> Fewer, wider blades far away</label>
+      <label><input type="checkbox" id="optCull"> Skip tiles out of view</label>
+      <label><input type="checkbox" id="optPack"> Several blades per instance</label>
+      <label>Old wind from <select id="optWindSrc"><option value="0">one picture</option><option value="1">noise maths</option></select></label>
+      <label><input type="checkbox" id="optCpu"> Baseline: JavaScript moves every vertex</label>
+    </details>
+    <div class="hint">Drag to look around · keys 1 2 3 switch views</div>
+  </div>
+</div>
+<script type="module" src="./main.js"></script>
+</body>
+</html>
