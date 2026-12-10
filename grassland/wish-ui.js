@@ -1,6 +1,6 @@
 // The wish button: a twin of the speaker (same size, round frosted material, glyph style, hover, press and focus),
 // right beside it, with praying hands; how many people have sent one is a small quiet number just to its right.
-// A very quiet dedication line under the word, with its meaning for readers who do not read Chinese, and the
+// A dedication under the word, the name large enough to be seen, with its meaning for readers who do not read Chinese, and the
 // lettering's credit beside the piano's. Each press also goes out as a window event 'wish:release' ({ detail: { mine: true } }) for the sound.
 export const DEDICATION = 'For Jackie · go well on your way';   // '' leaves it out
 
@@ -25,13 +25,15 @@ const STYLE = `
   font-variant-numeric: tabular-nums; letter-spacing: 0.02em; -webkit-font-smoothing: antialiased;
   text-shadow: 0 0 6px rgba(0, 0, 0, 0.55), 0 1px 2px rgba(0, 0, 0, 0.45); }
 #wishCount:empty { display: none; }
-#wishWords { position: fixed; left: 0; right: 0; bottom: 108px; text-align: center; pointer-events: none; opacity: 0;
-  color: rgba(255, 255, 255, 0.72); font: 400 12.5px/1.3 system-ui, -apple-system, "Helvetica Neue", sans-serif; letter-spacing: 0.14em;
-  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.35); transition: opacity 3s ease; }
-#wishWords.on { opacity: 1; transition: opacity 2.4s ease 2.2s; }
+#wishWords { position: fixed; left: 0; right: 0; top: 62%; padding: 0 16px; text-align: center; pointer-events: none; opacity: 0;
+  color: #fff; font: 400 14px/1.4 system-ui, -apple-system, "Helvetica Neue", sans-serif; letter-spacing: 0.08em;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.55), 0 0 14px rgba(0, 0, 0, 0.45); transition: opacity 3s ease; }
+#wishWords .name { display: block; font-size: clamp(24px, 3.4vw, 34px); font-weight: 600; letter-spacing: 0.04em; line-height: 1.25; }
+#wishWords .rest { display: block; margin-top: 2px; color: rgba(255, 255, 255, 0.88); }
+#wishWords.on { opacity: 1; transition: opacity 1.6s ease 0.8s; }
 @media (prefers-reduced-motion: reduce) { #wishBtn { transition-duration: 0s; } #wishBtn:active { scale: 1; } #wishWords, #wishWords.on { transition-duration: 0.4s; } }`;
 
-const WORDS_HOLD_MS = 9500;
+const WORDS_HOLD_MS = 13000;
 
 // count: wish-count.js; onRelease(): send this visitor's wish into the air
 export function createWishUi({ count, onRelease }) {
@@ -42,7 +44,14 @@ export function createWishUi({ count, onRelease }) {
   const num = document.createElement('div');
   num.id = 'wishCount'; num.setAttribute('aria-hidden', 'true');
   const words = document.createElement('div');
-  words.id = 'wishWords'; words.textContent = DEDICATION;
+  words.id = 'wishWords';
+  // the name stands on its own line, large enough to be seen; the rest sits quietly under it
+  const [nameLine, ...restLines] = DEDICATION.split(' · ');
+  words.setAttribute('aria-label', DEDICATION);
+  for (const [cls, text] of [['name', nameLine], ['rest', restLines.join(' · ')]]) {
+    if (!text) continue;
+    const el = document.createElement('span'); el.className = cls; el.textContent = text; words.appendChild(el);
+  }
   document.body.append(btn, num, words);
 
   let shown = null;
