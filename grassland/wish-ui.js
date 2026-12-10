@@ -25,7 +25,7 @@ const STYLE = `
   font-variant-numeric: tabular-nums; letter-spacing: 0.02em; -webkit-font-smoothing: antialiased;
   text-shadow: 0 0 6px rgba(0, 0, 0, 0.55), 0 1px 2px rgba(0, 0, 0, 0.45); }
 #wishCount:empty { display: none; }
-#wishWords { position: fixed; left: 0; right: 0; top: 62%; padding: 0 16px; text-align: center; pointer-events: none; opacity: 0;
+#wishWords { position: fixed; left: 0; right: 0; top: 65%; padding: 0 16px; text-align: center; pointer-events: none; opacity: 0;
   color: #fff; font: 400 16px/1.4 system-ui, -apple-system, "Helvetica Neue", sans-serif; letter-spacing: 0.08em;
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.55), 0 0 14px rgba(0, 0, 0, 0.45); transition: opacity 4.5s ease-in-out; }
 #wishWords .name { display: block; font-size: clamp(30px, 4.6vw, 46px); font-weight: 600; letter-spacing: 0.04em; line-height: 1.2; }
