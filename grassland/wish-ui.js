@@ -25,15 +25,16 @@ const STYLE = `
   font-variant-numeric: tabular-nums; letter-spacing: 0.02em; -webkit-font-smoothing: antialiased;
   text-shadow: 0 0 6px rgba(0, 0, 0, 0.55), 0 1px 2px rgba(0, 0, 0, 0.45); }
 #wishCount:empty { display: none; }
-#wishWords { position: fixed; left: 0; right: 0; top: 65%; padding: 0 16px; text-align: center; pointer-events: none; opacity: 0;
+#wishWords { position: fixed; left: 0; right: 0; top: 67%; padding: 0 16px; text-align: center; pointer-events: none; opacity: 0;
   color: #fff; font: 400 16px/1.4 system-ui, -apple-system, "Helvetica Neue", sans-serif; letter-spacing: 0.08em;
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.55), 0 0 14px rgba(0, 0, 0, 0.45); transition: opacity 4.5s ease-in-out; }
 #wishWords .name { display: block; font-size: clamp(30px, 4.6vw, 46px); font-weight: 600; letter-spacing: 0.04em; line-height: 1.2; }
 #wishWords .rest { display: block; margin-top: 2px; color: rgba(255, 255, 255, 0.88); }
-#wishWords.on { opacity: 1; transition: opacity 1.6s ease 0.8s; }
+#wishWords.on { opacity: 1; transition: opacity 1.8s ease; }
 @media (prefers-reduced-motion: reduce) { #wishBtn { transition-duration: 0s; } #wishBtn:active { scale: 1; } #wishWords, #wishWords.on { transition-duration: 0.4s; } }`;
 
-const WORDS_HOLD_MS = 10000;   // then it fades out over 4.5 s
+const WORDS_DELAY_MS = 2600;   // the word has risen clear of this line by then
+const WORDS_HOLD_MS = 10500;   // then it fades out over 4.5 s
 
 // count: wish-count.js; onRelease(): send this visitor's wish into the air
 export function createWishUi({ count, onRelease }) {
@@ -64,13 +65,13 @@ export function createWishUi({ count, onRelease }) {
   };
   show(null);
 
-  let hide = 0;
+  let hide = 0, showAt = 0;
   btn.addEventListener('click', () => {
     onRelease();
     window.dispatchEvent(new CustomEvent('wish:release', { detail: { mine: true } }));
     if (DEDICATION) {
-      words.classList.add('on');
-      clearTimeout(hide);
+      clearTimeout(hide); clearTimeout(showAt);
+      showAt = setTimeout(() => words.classList.add('on'), WORDS_DELAY_MS);
       hide = setTimeout(() => words.classList.remove('on'), WORDS_HOLD_MS);
     }
     count.addOne().then((v) => { if (v !== null) show(v); });
