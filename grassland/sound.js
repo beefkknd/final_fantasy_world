@@ -237,7 +237,9 @@ export function createSound({ camera, touch, air, speed }) {
     btn.innerHTML = `<svg viewBox="0 0 24 24">${s.on ? ICON_ON : ICON_OFF}</svg>`;
     (s.on ? start() : stop()).catch((e) => console.error('sound', e));
   }
-  btn.addEventListener('click', () => setOn(!s.on));
+  btn.addEventListener('click', () => { s.userOff = s.on; setOn(!s.on); });
+  // the pointing finger at the bottom turns the music on too, unless the visitor has switched it off themselves
+  addEventListener('cue:press', () => { if (!s.on && !s.userOff) setOn(true); });
   // Sound is on by default (?sound=off starts silent). A browser only lets a page make sound after the visitor has
   // touched it, so it begins with their first click, drag, key or tap anywhere; a first press on the speaker itself
   // is left to the speaker.

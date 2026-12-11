@@ -15,7 +15,6 @@ const HAND_Y = +(Q.get('handy') || 0.4);
 const KNEEL = 1.1;                       // where the cue's press brings the eye
 const REACH_MIN = 1.0, REACH_MAX = 4.5;  // how near and far (on the ground) the hand goes from the eye
 const HAND_SCALE = 1.6;                  // at the usual 1.3 to 1.5 m it looks the size of his own hand at arm's length
-const GAUGE_TOP = 2.6;                   // eye height the cue's line starts from
 // The landing: it comes in this far nearer the eye and this high, comes down (wDown, 1/s) and pushes on (wPush);
 // while it drives forward it tips into the push (tip, rad per m/s).
 const LAND = { reach: +(Q.get('landreach') || 0.35), lift: +(Q.get('landlift') || 0.3), wDown: +(Q.get('landdown') || 8), wPush: +(Q.get('landpush') || 5.5), tip: +(Q.get('landtip') || 0.5) };
@@ -74,7 +73,8 @@ export function createTouch({ renderer, camera, controls, canvas }) {
   const endTouch = (e) => { if (e.pointerId === s.touchId) { s.touchId = null; e.stopPropagation(); } };
   addEventListener('pointerup', endTouch, { capture: true });
   addEventListener('pointercancel', endTouch, { capture: true });
-  cue.el.addEventListener('click', (e) => { s.pressedAt = ndc(e); kneel(); });
+  // pressing the cue also asks for the music (sound.js listens for it)
+  cue.el.addEventListener('click', (e) => { s.pressedAt = ndc(e); kneel(); window.dispatchEvent(new CustomEvent('cue:press')); });
 
   // Where a screen point meets the grass layer (ground + HAND_Y), held to the hand's reach.
   const tmp = new THREE.Vector3();
@@ -235,20 +235,19 @@ export function createTouch({ renderer, camera, controls, canvas }) {
     el.title = 'Come down to the grass to touch it';
     el.setAttribute('aria-label', el.title);
     el.innerHTML = `
-<svg viewBox="0 0 40 74" width="40" height="74" aria-hidden="true">
-  <line class="track" x1="18.2" y1="8" x2="18.2" y2="56"/>
-  <g class="handg"><path class="hand" transform="rotate(180 17 19)" d="M14.5 33 C11.5 29.5 9.2 25.6 8.4 22.6 C7.9 20.8 9.9 19.9 11 21.2 L14 25.2 L14 9.8 C14 7.9 16.6 7.9 16.6 9.8 L16.7 19.6 L16.8 6.6 C16.8 4.6 19.5 4.6 19.5 6.6 L19.6 19.4 L19.8 8 C19.8 6.1 22.4 6.1 22.4 8 L22.4 20 L22.7 11.3 C22.8 9.5 25.3 9.6 25.2 11.4 L25 25.3 C25 29.2 23.6 31.6 22 33 Z"/></g>
-  <path class="grass" d="M8 70 Q10 65 11 62 M13 70 Q14.5 64 16 60.5 M18.2 70 L18.2 61 M23 70 Q22 64 20.6 60.5 M28 70 Q26.5 65 25.5 62"/>
+<svg viewBox="0 0 28 44" width="28" height="44" aria-hidden="true">
+  <g class="handg"><path class="hand" transform="rotate(180 12.5 14.5)" d="M9 16.2 L9 4.7 A1.5 1.5 0 0 1 12 4.7 L12 11.2 L12 10.2 A1.5 1.5 0 0 1 15 10.2 L15 12 L15 11 A1.5 1.5 0 0 1 18 11 L18 13 L18 12.4 A1.35 1.35 0 0 1 20.7 12.4 L20.7 18 C20.7 22 19 25 16 25 L12 25 C9.6 25 8.2 23.6 6.9 21.4 L4.4 17 C3.6 15.5 5.4 14.3 6.6 15.6 L9 18.2 Z"/></g>
+  <path class="grass" d="M5 42 Q6.6 38.4 7.4 36.2 M9.4 42 Q10.6 37.6 11.8 35 M14.5 42 L14.5 35.4 M19 42 Q18.2 37.6 17 35 M23.4 42 Q22.2 38.4 21.4 36.2"/>
 </svg>`;
     const css = document.createElement('style');
     css.textContent = `
-#touchCue { position: fixed; left: 50%; bottom: 22px; transform: translate(-50%, 8px); padding: 7px 11px 5px; border: 0; border-radius: 24px;
+#touchCue { position: fixed; left: 50%; bottom: 20px; transform: translate(-50%, 8px); padding: 7px 9px 5px; border: 0; border-radius: 20px;
   cursor: pointer; color: inherit; opacity: 0; pointer-events: none;
   background: rgba(26, 29, 34, 0.38); backdrop-filter: var(--mat-blur, blur(26px) saturate(160%) brightness(0.86));
   -webkit-backdrop-filter: var(--mat-blur, blur(26px) saturate(160%) brightness(0.86));
   box-shadow: var(--mat-edge, inset 0 0 0 0.5px rgba(255, 255, 255, 0.16), 0 10px 30px rgba(0, 0, 0, 0.24));
   transition: opacity 0.9s ease, transform 0.9s cubic-bezier(.2,.7,.2,1), scale 0.14s ease, background-color 0.2s ease; }
-@supports (corner-shape: squircle) { #touchCue { corner-shape: superellipse(1.6); border-radius: 30px; } }
+@supports (corner-shape: squircle) { #touchCue { corner-shape: superellipse(1.6); border-radius: 24px; } }
 #touchCue.on { opacity: 1; transform: translate(-50%, 0); pointer-events: auto; }
 #touchCue:hover { background-color: rgba(48, 52, 60, 0.55); }
 #touchCue.on:active { scale: 0.94; }
@@ -257,12 +256,12 @@ export function createTouch({ renderer, camera, controls, canvas }) {
 @media (prefers-reduced-motion: reduce) { #touchCue { transition-duration: 0s; transform: translate(-50%, 0); } #touchCue.on:active { scale: 1; } }
 #touchCue svg { display: block; overflow: visible; }
 #touchCue .hand { fill: rgba(225, 240, 255, 0.16); stroke: rgba(240, 248, 255, 0.85); stroke-width: 1.2; stroke-linejoin: round; }
-#touchCue .track { stroke: rgba(240, 248, 255, 0.35); stroke-width: 1; stroke-dasharray: 1.5 2.5; }
 #touchCue .grass { fill: none; stroke: rgba(214, 236, 170, 0.8); stroke-width: 1.3; stroke-linecap: round; }
-#touchCue .handg { transition: transform 0.35s ease-out; }`;
+#touchCue .handg { animation: cuePoint 1.7s ease-in-out infinite; }
+@keyframes cuePoint { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(5px); } }
+@media (prefers-reduced-motion: reduce) { #touchCue .handg { animation: none; } }`;
     document.head.appendChild(css);
     document.body.appendChild(el);
-    const handG = el.querySelector('.handg');
     let shown = false;
     return {
       el,
@@ -270,12 +269,6 @@ export function createTouch({ renderer, camera, controls, canvas }) {
         // it arrives a couple of seconds after the page opens, once, and stays while the eye is high
         const want = eyeH >= 0 && !s.low && !easing && t > 2.5;
         if (want !== shown) { shown = want; el.classList.toggle('on', want); }
-        if (eyeH >= 0) {
-          // the hand, fingers down, hangs as far above the little grass as the eye is above reach (GAUGE_TOP or
-          // higher: the top of the line); it comes down as he does and meets the grass when the hand can come in
-          const k = Math.min(1, Math.max(0, (eyeH - LOW_ON) / (GAUGE_TOP - LOW_ON)));
-          handG.setAttribute('transform', `translate(0 ${(27 * (1 - k)).toFixed(1)})`);
-        }
       },
     };
   }
