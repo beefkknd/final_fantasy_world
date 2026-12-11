@@ -231,12 +231,24 @@ export function createSound({ camera, touch, air, speed }) {
     await new Promise((r) => setTimeout(r, 350));
     if (!s.on || document.hidden) await ctx.suspend();
   }
-  btn.addEventListener('click', () => {
-    s.on = !s.on;
+  function setOn(on) {
+    s.on = on;
     btn.classList.toggle('on', s.on);
     btn.innerHTML = `<svg viewBox="0 0 24 24">${s.on ? ICON_ON : ICON_OFF}</svg>`;
     (s.on ? start() : stop()).catch((e) => console.error('sound', e));
-  });
+  }
+  btn.addEventListener('click', () => setOn(!s.on));
+  // Sound is on by default (?sound=off starts silent). A browser only lets a page make sound after the visitor has
+  // touched it, so it begins with their first click, drag, key or tap anywhere; a first press on the speaker itself
+  // is left to the speaker.
+  if (q.get('sound') !== 'off') {
+    const FIRST = ['pointerup', 'keydown', 'touchend'];
+    const first = (e) => {
+      FIRST.forEach((ev) => removeEventListener(ev, first, true));
+      if (!s.on && !(e.target instanceof Node && btn.contains(e.target))) setOn(true);
+    };
+    FIRST.forEach((ev) => addEventListener(ev, first, true));
+  }
   document.addEventListener('visibilitychange', () => {
     if (!s.g || !s.on) return;
     if (document.hidden) s.g.ctx.suspend(); else s.g.ctx.resume();
