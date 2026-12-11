@@ -7,7 +7,7 @@ import * as THREE from 'three';
 import { COMMON, FRAG_OUT } from './glsl.js';
 import { LOD_ROWS, PACK, lodAt, bladeGeometry } from './blade.js';
 import { WIND_GLSL } from './wind.js';
-import { MEADOW_GLSL } from './meadow.js';
+import { MEADOW_GLSL, MEADOW_NOISE_GLSL } from './meadow.js';
 import { LIGHT_UNIFORMS, LIGHT_GLSL } from './light.js';
 import { GROUPS, groupNearEdge } from './tiles.js';
 import { makeTerrainPicture, TERRAIN_PIC } from './field-math.js';
@@ -15,6 +15,9 @@ import { TOUCH_GLSL, TOUCH_UNIFORMS, TOUCH_DEFINES } from './touch-field.js';
 
 const VERT = /* glsl */ `
 precision highp float; precision highp int;
+#ifndef FAR_EDGE
+#define FAR_EDGE 100000
+#endif
 ${COMMON}
 ${LIGHT_GLSL}
 ${TOUCH_GLSL}
@@ -29,13 +32,18 @@ uniform int dbg;
 uniform float tileSize, widthMul, grassRadius, bladeHeight, bladeWidth, fullDensDist;
 uniform float groupNear, groupFar, groupBlend;   // this draw's distance range; the edge is jittered per blade
 uniform highp sampler2D terrainTex;
+// the meadow patches (rg) and fine grain (b) baked over their 240 m repeat (bakeMeadow): one read, not five noises
+uniform highp sampler2D meadowTex;
+vec3 meadowBaked(vec2 p) { vec4 m = textureLod(meadowTex, p / 240.0, 0.0); return vec3(m.rg, 1.0 + (m.b - 0.5) * 0.5); }
 // the land's height and slope from the baked picture (field-math.js), or the full sum outside it
 vec3 terrainFast(vec2 p) {
   vec2 uv = p / ${TERRAIN_PIC.size.toFixed(1)} + 0.5;
   if (abs(uv.x - 0.5) > 0.497 || abs(uv.y - 0.5) > 0.497) return terrainHG(p);
   return textureLod(terrainTex, uv, 0.0).rgb;
 }
-out vec3 vN; out vec3 vPos; out vec3 vAlb; out float vT; out float vWind; out float vAO; out vec3 vFarCol; out float vToFar; out vec3 vSlope; out vec3 vGlow;
+// vFarCol: the far colour, or for a wholly far blade (vToFar > 0.999) its final colour, haze and all. Each varying
+// is stored per vertex on a tiling GPU: an extra one cost more than the per-pixel work it saved.
+out vec3 vN; out vec3 vPos; out vec3 vAlb; out float vT; out float vWind; out float vAO; out vec3 vFarCol; out float vToFar; out float vSlope; out vec3 vGlow;
 
 // How much wider than true a kept blade is drawn, and the share of blades kept (widthAt, densAt in field-math.js).
 float widthAt(float d) { return max(1.0, d / fullDensDist); }
@@ -111,11 +119,14 @@ void main() {
   float tuft = stray || (dbg & 3) == 3 ? 0.0 : 1.0 - smoothstep(12.0, 25.0, d3);
   vec3 cl = vec3(1.0, 0.0, 0.5);
   // near a border blades of both tufts mix, so the edge is a fuzzy band rather than a line
+#if NEAR_EDGE < 26
   if (tuft > 0.0) cl = clump(root + (fract(vec2(r.z * 37.1, r2.y * 53.7)) - 0.5) * 2.0 * FACE_JIT);
+#endif
   float ra = r2.y * 6.2832;
   vec2 ownFace = vec2(cos(ra), sin(ra));
   // meadow patches a few metres across: height and colour drift slowly, clumps add a little on top
-  vec2 mp = meadowPatchesAt(root, d3);
+  vec3 mb = meadowBaked(root);
+  vec2 mp = meadowFlatten(mb.rg, d3);
   if ((dbg & 4) != 0) mp = vec2(0.5);
   float m1 = mp.x, m2 = mp.y;
 
@@ -125,7 +136,11 @@ void main() {
   // 70 m, where they are under a pixel, so their end never lines up.
   bool dry = r3.x < dryShare(mp);
   float stemK = 1.0 - smoothstep(40.0, 70.0, d3);
+#if NEAR_EDGE < 71
   bool seedStem = !dry && r3.y < (0.002 + 0.006 * smoothstep(0.45, 0.85, m1)) && stemK > 0.0;
+#else
+  const bool seedStem = false;
+#endif
   float clh = mix(r2.y, cl.z, (dbg & 2) != 0 ? 0.0 : tuft);
   float hv = mix(clh, m1, 0.8);
   float hgt = bladeHeight * mix(0.6, 1.35, hv) * mix(0.72, 1.22, r.z) * (seedStem ? mix(1.0, mix(1.4, 1.75, r3.z), stemK) : dry ? 0.85 : 1.0) * keep;
@@ -160,7 +175,7 @@ void main() {
   n = normalize(n + s3 * s * 0.5);
   n = normalize(mix(n, vec3(0.0, 1.0, 0.0), smoothstep(25.0, 120.0, d) * 0.6));
 
-  float fine = (dbg & 8) != 0 ? 1.0 : meadowFine(root);
+  float fine = (dbg & 8) != 0 ? 1.0 : mb.b;
   // each blade's own shade and a little hue of its own (yellower or bluer)
   float hr = fract(r3.x * 97.0) - 0.5;
   vec3 hue = vec3(1.0 + 0.3 * hr, 1.0, 1.0 - 0.5 * hr);
@@ -179,18 +194,22 @@ void main() {
   // grazing view of near-shaded blades reads darker than the far meadow and drew a band
   vToFar = (dbg & 32) != 0 ? 0.0 : smoothstep(35.0, 110.0, d3);
   vFarCol = vec3(0.0);
+  // a group whose blades all stand nearer than 35 m never takes the far colour
+#if FAR_EDGE > 26
   if (vToFar > 0.0) {
     // each far blade keeps its own shade and dryness, so the far slope has the grain of grass, not of paint; the
     // blades average to meadowFar, the colour the ground beyond wears
     vec3 farAlb = (dry ? DRY * mix(0.8, 1.15, r3.z) : bladeAlbedo(m1, m2, 0.5, 0.5) * hue) * fine * mix(0.84, 1.12, r.z) * (1.0 + 0.3 * graze);
-    vFarCol = meadowFarAlb(farAlb, normalize(cameraPosition - base), windFar(root, d, 3.0), sun) + glow * ${0.72 * 0.72};
+    vFarCol = meadowFarAlb(farAlb, normalize(cameraPosition - base), windFarHere(root, d, 3.0), sun) + glow * ${0.72 * 0.72};
   }
+#endif
   vGlow = glow;
 
-  vN = n; vPos = p; vAlb = alb; vT = t; vWind = w; vSlope = sun;
-  if ((dbg & 256) != 0) { vSlope = vec3(cloudSunAt(base, cloudDrift)); vToFar = -1.0; }
+  vN = n; vPos = p; vAlb = alb; vT = t; vWind = w; vSlope = sun.x;   // the sun share is grey (sunLightG); the prism's colour is in glow
+  if ((dbg & 256) != 0) { vSlope = cloudSunAt(base, cloudDrift); vToFar = -1.0; }
   // the dark lower blade shows less as the blades thin to a pixel: by 80 m the eye sees mostly lit tops
   vAO = mix(mix(0.16, 1.0, pow(t, 0.8)), 1.0, smoothstep(15.0, 80.0, d) * 0.7) * treeSky(root);
+  if (vToFar > 0.999) vFarCol = finishColor(applyFog(vFarCol, p, length(cameraPosition - p)));
   gl_Position = projectionMatrix * viewMatrix * vec4(p, 1.0);
 }`;
 
@@ -202,27 +221,66 @@ ${LIGHT_GLSL}
 ${TOUCH_GLSL}
 ${WIND_GLSL}
 ${MEADOW_GLSL}
-in vec3 vN; in vec3 vPos; in vec3 vAlb; in float vT; in float vWind; in float vAO; in vec3 vFarCol; in float vToFar; in vec3 vSlope; in vec3 vGlow;
+in vec3 vN; in vec3 vPos; in vec3 vAlb; in float vT; in float vWind; in float vAO; in vec3 vFarCol; in float vToFar; in float vSlope; in vec3 vGlow;
 void main() {
-  vec3 N = normalize(vN);
-  vec3 V = normalize(cameraPosition - vPos);
-  float d = length(cameraPosition - vPos);
   if (viewMode == 2) {
+    float d = length(cameraPosition - vPos);
     vec3 c = vec3(vWind) * mix(0.45, 1.0, vT);
     c = mix(c, vec3(0.02, 0.025, 0.04), 1.0 - exp(-d * fogDen * 0.7));
     gl_FragColor = vec4(pow(c, vec3(1.0 / 2.2)), 1.0);
     return;
   }
-  if (vToFar < -0.5) { gl_FragColor = vec4(vSlope, 1.0); return; }
+  if (vToFar < -0.5) { gl_FragColor = vec4(vec3(vSlope), 1.0); return; }
   // far enough out the blade is wholly the meadow colour worked out at its root: no shading per pixel
-  vec3 c = vToFar > 0.999 ? vFarCol : mix(bladeShade(vAlb, N, V, vT, vAO, vWind, vSlope) + vGlow * vT * vT, vFarCol, vToFar);
-  gl_FragColor = vec4(finishColor(applyFog(c, vPos, d)), 1.0);
+  if (vToFar > 0.999) { gl_FragColor = vec4(vFarCol, 1.0); return; }
+  vec3 N = normalize(vN);
+  vec3 V = normalize(cameraPosition - vPos);
+  vec3 c = mix(bladeShade(vAlb, N, V, vT, vAO, vWind, vec3(vSlope)) + vGlow * vT * vT, vFarCol, vToFar);
+  gl_FragColor = vec4(finishColor(applyFog(c, vPos, length(cameraPosition - vPos))), 1.0);
 }`;
 
+// [nearest group edge, farthest group edge) of each shader tier, metres (tiles.js BAND); the last one runs past the reach
+const TIERS = [[0, 10], [10, 25], [25, 40], [40, 80], [80, 100000]];
+const TIERS_ON = !(+(new URLSearchParams(location.search).get('blend') || 0)) && new URLSearchParams(location.search).get('tiers') !== '0';
 // Tile list in a float texture: (origin x, origin z, tile i, tile j) per slot, group 0 first, then 1, 2, 3.
 const TEX_W = 1024, TEX_H = 8;
 
-export function createGrass(windTex, uniformsShared) {
+// The meadow patches and fine grain over one 240 m repeat, drawn once by the same GPU maths. Texel centres sit on
+// the sample points and the picture repeats, so a filtered read is the noise itself between 0.23 m samples.
+const MEADOW_N = 1024;
+function bakeMeadow(renderer) {
+  const ext = renderer.extensions;
+  const half = ext.has('EXT_color_buffer_float') || ext.has('EXT_color_buffer_half_float');
+  const rt = new THREE.WebGLRenderTarget(MEADOW_N, MEADOW_N, {
+    type: half ? THREE.HalfFloatType : THREE.UnsignedByteType, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter,
+    wrapS: THREE.RepeatWrapping, wrapT: THREE.RepeatWrapping, depthBuffer: false, generateMipmaps: false,
+  });
+  const mat = new THREE.RawShaderMaterial({
+    glslVersion: THREE.GLSL3,
+    vertexShader: 'precision highp float; in vec3 position; void main() { gl_Position = vec4(position.xy, 0.0, 1.0); }',
+    fragmentShader: `precision highp float; precision highp int; out vec4 outColor;
+${COMMON}
+${MEADOW_NOISE_GLSL}
+void main() {
+  vec2 p = gl_FragCoord.xy / ${MEADOW_N.toFixed(1)} * 240.0;
+  // fine is 1 +- 0.17: stored around 0.5 so an 8-bit picture (no float targets) holds it too
+  outColor = vec4(meadowPatches(p), 0.5 + (meadowFine(p) - 1.0) * 2.0, 1.0);
+}`,
+  });
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute([-1, -1, 0, 3, -1, 0, -1, 3, 0], 3));
+  const quad = new THREE.Mesh(geo, mat);
+  quad.frustumCulled = false;
+  const prev = renderer.getRenderTarget();
+  renderer.setRenderTarget(rt);
+  renderer.render(quad, new THREE.Camera());
+  renderer.setRenderTarget(prev);
+  geo.dispose(); mat.dispose();
+  return rt.texture;
+}
+
+export function createGrass(windTex, uniformsShared, renderer) {
+  const meadowTex = bakeMeadow(renderer);
   const tileData = new Float32Array(TEX_W * TEX_H * 4);
   const tileTex = new THREE.DataTexture(tileData, TEX_W, TEX_H, THREE.RGBAFormat, THREE.FloatType);
   const terrainTex = makeTerrainPicture();
@@ -241,13 +299,17 @@ export function createGrass(windTex, uniformsShared) {
     }
     return cache.get(key);
   };
+  // Tile groups share a shader by distance tier (a few programs, not one per group): NEAR_EDGE and FAR_EDGE bound the
+  // group edges it draws, so code that is zero over that range compiles out. A tile sits in a group when its nearest
+  // point is past the edge less 1 m (tiles.js MARGIN), hence the 1 m slack in the shader's tests. Off with ?blend, or ?tiers=0 for one shader for all.
+  const tierOf = (k) => TIERS.find(([a, b]) => groupNearEdge(k) >= a && groupNearEdge(k) < b);
   const meshes = Array.from({ length: GROUPS }, (_, k) => {
     const mat = new THREE.ShaderMaterial({
-      glslVersion: THREE.GLSL3, defines: { ...TOUCH_DEFINES },
+      glslVersion: THREE.GLSL3, defines: { ...TOUCH_DEFINES, ...(TIERS_ON ? { NEAR_EDGE: tierOf(k)[0], FAR_EDGE: tierOf(k)[1] } : {}) },
       vertexShader: VERT, fragmentShader: FRAG, side: THREE.DoubleSide,
       uniforms: {
         ...uniformsShared, ...LIGHT_UNIFORMS, ...TOUCH_UNIFORMS,
-        tileTex: { value: tileTex }, windTex: { value: windTex }, terrainTex: { value: terrainTex },
+        tileTex: { value: tileTex }, windTex: { value: windTex }, terrainTex: { value: terrainTex }, meadowTex: { value: meadowTex },
         tileOffset: { value: 0 }, tilesInGroup: { value: 0 }, bladesPerTile: { value: 1 }, bladesFull: { value: 1 }, pack: { value: 1 },
         useFalloff: { value: 1 }, widthMul: { value: 1 }, groupNear: { value: 0 }, groupFar: { value: 1e9 }, groupBlend: { value: 0 }, dbg: { value: +(new URLSearchParams(location.search).get('dbg') || 0) },
       },

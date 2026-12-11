@@ -9,6 +9,27 @@ const SLOPE_K = 1.0;
 // levels; the light reads them this many times steeper, so the hill's own light and dark carries the field.
 export const RELIEF = 2.2;
 
+// The patches and the fine grain alone (needs COMMON): also baked once into a picture for the blades (grass.js).
+export const MEADOW_NOISE_GLSL = /* glsl */ `
+// Meadow patches 0..1: x for height, y for colour. Two sizes each (about 24 + 8 m, 30 + 10 m), so from above they
+// read as uneven ground cover, not as one size of blob repeated. Gradient noise: value noise showed its square
+// lattice as blocks of taller and shorter grass.
+vec2 meadowPatches(vec2 p) {
+  vec2 uv = fract(p / 240.0);
+  vec2 m = vec2(0.8 * gnoise(uv, 10.0, 3u) + 0.45 * gnoise(uv, 30.0, 5u),
+                0.8 * gnoise(uv, 8.0, 8u) + 0.45 * gnoise(uv, 24.0, 13u));
+  return clamp(0.5 + m, 0.0, 1.0);
+}
+// The patches as seen from distance d: they flatten toward the mean with distance, so the far hill reads as one
+// smooth sweep (its broad light and dark come from the slope and the cloud shadows) rather than camouflage.
+vec2 meadowFlatten(vec2 m, float d) { return mix(m, vec2(0.5), smoothstep(25.0, 110.0, d) * 0.8); }
+vec2 meadowPatchesAt(vec2 p, float d) { return meadowFlatten(meadowPatches(p), d); }
+// A finer patch, about 2.5 m, as a brightness factor around 1: the grain that keeps far grass from reading as paint.
+float meadowFine(vec2 p) {
+  return 1.0 + 0.24 * gnoise(fract(p / 240.0), 96.0, 17u);
+}
+`;
+
 export const MEADOW_GLSL = /* glsl */ `
 // Blade colour from the meadow patches (m1, m2) and the clump's two randoms; the field-wide mean of the clump
 // randoms is 0.5, which is what the far meadow uses.
@@ -21,22 +42,7 @@ vec3 bladeAlbedo(float m1, float m2, float clz, float clw) {
 // Dry blades: pale straw, a few everywhere and more in some stretches (the drier, shorter patches), never a hard edge.
 const vec3 DRY = vec3(0.40, 0.355, 0.15);
 float dryShare(vec2 m) { return 0.05 + 0.13 * smoothstep(0.3, 0.85, m.y * 0.6 + (1.0 - m.x) * 0.4); }
-// Meadow patches 0..1: x for height, y for colour. Two sizes each (about 24 + 8 m, 30 + 10 m), so from above they
-// read as uneven ground cover, not as one size of blob repeated. Gradient noise: value noise showed its square
-// lattice as blocks of taller and shorter grass.
-vec2 meadowPatches(vec2 p) {
-  vec2 uv = fract(p / 240.0);
-  vec2 m = vec2(0.8 * gnoise(uv, 10.0, 3u) + 0.45 * gnoise(uv, 30.0, 5u),
-                0.8 * gnoise(uv, 8.0, 8u) + 0.45 * gnoise(uv, 24.0, 13u));
-  return clamp(0.5 + m, 0.0, 1.0);
-}
-// The patches as seen from distance d: they flatten toward the mean with distance, so the far hill reads as one
-// smooth sweep (its broad light and dark come from the slope and the cloud shadows) rather than camouflage.
-vec2 meadowPatchesAt(vec2 p, float d) { return mix(meadowPatches(p), vec2(0.5), smoothstep(25.0, 110.0, d) * 0.8); }
-// A finer patch, about 2.5 m, as a brightness factor around 1: the grain that keeps far grass from reading as paint.
-float meadowFine(vec2 p) {
-  return 1.0 + 0.24 * gnoise(fract(p / 240.0), 96.0, 17u);
-}
+${MEADOW_NOISE_GLSL}
 // How much sun the ground's slope gives the grass on it, against flat ground: a slope turned to the sun is brighter,
 // one turned away darker. This, not the tufts, carries the broad light and dark across the field.
 float slopeLight(vec3 Ng) {

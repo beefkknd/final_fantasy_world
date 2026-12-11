@@ -18,8 +18,10 @@ import { createTouch } from './touch.js';
 import { TOUCH_ON } from './touch-field.js';
 import { createSound } from './sound.js';
 import { createQuality } from './quality.js';
+import { createDetailDial, readDial } from './detail-dial.js';
 import { createWish } from './wish.js';
 import { SUMMON } from './wish-gust.js';
+import { createStats } from './stats.js';
 
 performance.mark('grass:module');
 const q = new URLSearchParams(location.search);
@@ -51,7 +53,8 @@ const state = {
 };
 
 // The detail level (quality.js): Auto watches the frames; a test on the manual clock stays at full unless ?detail=.
-const quality = createQuality({ mode: q.get('detail') || (q.get('clock') === 'manual' ? '0' : 'auto') });
+// In Auto the visitor's dial (detail-dial.js) is the most it shows: a first visit starts light.
+const quality = createQuality({ mode: q.get('detail') || (q.get('clock') === 'manual' ? '0' : 'auto'), cap: 1 - readDial(q) });
 let knobs = quality.knobs();
 
 const canvas = document.getElementById('gl');
@@ -116,7 +119,7 @@ const shared = {
   grassRadius: { value: state.reach || 150 }, tileSize: { value: TILE }, windMode: { value: state.windMode },
 };
 
-const grass = createGrass(wind.tex, shared);
+const grass = createGrass(wind.tex, shared, renderer);
 performance.mark('grass:meadow-built');
 grass.geoms.forEach((g, k) => (g.rowsIndex = k));
 grass.meshes.forEach((m) => scene.add(m));
@@ -291,10 +294,14 @@ const TREE_DBG = +(q.get('treedbg') || 0), SHADE_EVERY_Q = q.has('shadeevery') ?
 let GPU_LOAD = Math.max(1, Math.round(+(q.get('gpuload') || 1)));
 let shadeDrawn = false, frameNo = 0;
 let rebakeFor = state.speed;
+// Device pixels are capped by count as well as by ratio: a 5K or 6K screen at full ratio is 15 to 20 million pixels,
+// cheap on some GPUs and dear on others. This is a 4K frame.
+const MAX_PIXELS = 3840 * 2160;
 function applyKnobs() {
   knobs = quality.knobs();
   shared.bladeWidth.value = BLADE_WIDTH * knobs.widthK;
-  const dpr = DPR_FIXED ? DPR_CAP : Math.min(DPR_CAP, knobs.dpr);
+  const byCount = Math.floor(Math.sqrt(MAX_PIXELS / Math.max(1, innerWidth * innerHeight)) * 20) / 20;
+  const dpr = DPR_FIXED ? DPR_CAP : Math.min(DPR_CAP, knobs.dpr, byCount);
   if (dpr !== renderer.getPixelRatio()) { renderer.setPixelRatio(dpr); resize(); }
 }
 function frame(dt) {
@@ -352,8 +359,20 @@ function frame(dt) {
 const perf = { fps: 0, cpuMs: 0, frames: 0, acc: 0, cpuAcc: 0, airMs: 0, treeMs: 0, touchMs: 0 };
 let last = performance.now(), running = q.get('clock') !== 'manual';
 const px = new Uint8Array(4);
+// The display's own frame interval (the quickest tenth of recent callbacks), so a 120 Hz display draws every other one.
+const rafGaps = [];
+let lastRaf = performance.now(), rafNo = 0;
+let displayNow = 1000 / 60;
+function displayMs(now) {
+  rafGaps.push(now - lastRaf); lastRaf = now;
+  if (rafGaps.length > 40) rafGaps.shift();
+  if (rafGaps.length >= 10 && rafNo % 10 === 0) displayNow = [...rafGaps].sort((a, b) => a - b)[Math.floor(rafGaps.length / 10)];
+  return displayNow;
+}
 function loop(now) {
   if (!running) return;
+  // at most 60 drawn a second (30 when the watcher halves the rate): the other display frames are skipped
+  if (++rafNo % quality.drawEvery(displayMs(now)) !== 0) { requestAnimationFrame(loop); return; }
   if (frameNo === 1) performance.mark('grass:first-shown');
   const gap = now - last, dt = Math.min(0.1, gap / 1000); last = now;
   // the detail watcher sees every shown frame; now and then it asks for one frame timed to the GPU
@@ -368,6 +387,7 @@ function loop(now) {
     perf.fps = perf.frames / perf.acc; perf.cpuMs = perf.cpuAcc / perf.frames;
     perf.frames = 0; perf.acc = 0; perf.cpuAcc = 0;
     panel.update();
+    if (readout) readout.update();
   }
   requestAnimationFrame(loop);
 }
@@ -379,9 +399,13 @@ const info = () => ({
   tileRanges: [0, 10, 30, 60, 90, 120].map((a, i, e) => live.tiles.reduce((n, c, g) => n + (groupNearEdge(g) >= a && groupNearEdge(g) < (e[i + 1] ?? 1e9) ? c : 0), 0)), fps: perf.fps, cpuMs: perf.cpuMs, airMs: perf.airMs, treeMs: perf.treeMs, tree: trees.mode,
   style: state.style, reach: reachNow(), gustSpeed: gustSpeedNow(t),
   pixels: [renderer.domElement.width, renderer.domElement.height],
-  detail: { mode: quality.state.mode, level: +quality.state.level.toFixed(3), target: quality.state.target, status: quality.state.status, text: quality.describe(), why: quality.why(), knobs: { ...knobs, minPx: MIN_BLADE_PX_Q ?? knobs.minPx, dpr: renderer.getPixelRatio() } },
+  detail: { mode: quality.state.mode, rate: 60 / quality.state.rateDiv, level: +quality.state.level.toFixed(3), target: quality.state.target, status: quality.state.status, text: quality.describe(), why: quality.why(), knobs: { ...knobs, minPx: MIN_BLADE_PX_Q ?? knobs.minPx, dpr: renderer.getPixelRatio() } },
 });
 const panel = initPanel(state, info, () => { dirty = true; }, quality);
+const detailDial = q.get('panel') === '0' && !q.has('dial') ? null : createDetailDial({ quality, changed: () => { dirty = true; } });
+// ?stats=1: what the page sees on this machine (stats.js), for a screenshot from a machine we cannot test on
+const readout = q.get('stats') === '1' ? createStats({ renderer, read: () => ({ fps: perf.fps, cpuMs: perf.cpuMs, timedMs: quality.state.probeMs,
+  displayMs: displayNow, rate: 60 / quality.state.rateDiv, detail: quality.describe(), why: quality.why(), blades: live.blades }) }) : null;
 
 // Bench: fixed camera and clock, every frame forced to finish on the GPU (1-pixel read), so the time is the
 // whole frame's cost and not the display's refresh. Slightly pessimistic: the read stops CPU and GPU overlapping.
@@ -411,7 +435,7 @@ window.grass = {
   setState(o) { Object.assign(state, o); panel.sync(); dirty = true; },
   step(dt = 1 / 30) { frame(dt); panel.update(); return t; },
   setTime(v) { setClock(v); },
-  stop() { running = false; }, start() { if (!running) { running = true; last = performance.now(); requestAnimationFrame(loop); } },
+  stop() { running = false; }, start() { if (!running) { running = true; last = lastRaf = performance.now(); requestAnimationFrame(loop); } },
 };
 
 if (q.get('panel') === '0') document.getElementById('panel').style.display = 'none';

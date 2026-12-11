@@ -67,10 +67,10 @@ ${CLOUD_GLSL}
 // Distance haze that thins with height, so far hills keep a little colour. It sets in past the field (about 60 m,
 // full by 400 m): the meadow under the eye, from any height, keeps clean greens; the far ring of hills keeps its depth.
 float hazeK(vec3 p, float d) { return 1.0 - exp(-d * smoothstep(60.0, 400.0, d) * fogDen * exp(-max(p.y, 0.0) * 0.012)); }
-vec3 applyFog(vec3 c, vec3 p, float d) {
-  float k = hazeK(p, d);
+// the haze's colour (rgb) and share (a) at p, d metres from the eye
+vec4 fogAt(vec3 p, float d) {
   vec3 V = normalize(p - cameraPosition);
-  vec3 fc = fogCol + vec3(0.35, 0.28, 0.15) * pow(max(dot(V, sunDir), 0.0), 6.0);
-  return mix(c, fc, k);
+  return vec4(fogCol + vec3(0.35, 0.28, 0.15) * pow(max(dot(V, sunDir), 0.0), 6.0), hazeK(p, d));
 }
+vec3 applyFog(vec3 c, vec3 p, float d) { vec4 f = fogAt(p, d); return mix(c, f.rgb, f.a); }
 `;

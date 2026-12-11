@@ -13,6 +13,11 @@ const f = (x, n = 4) => x.toFixed(n);
 const LIGHT_GAIN = 1.3;
 
 export const WIND_GLSL = /* glsl */ `
+// the nearest a blade drawn by this shader can be, metres (grass.js sets it per group of tile groups): work that is
+// zero from some distance on is left out of the far groups' shaders, not only skipped at run time
+#ifndef NEAR_EDGE
+#define NEAR_EDGE 0
+#endif
 uniform float windStrength;
 uniform int windStyle, windMode;
 uniform sampler2D gustTex, arcTex, slowTex;
@@ -87,6 +92,8 @@ vec2 arcAt(float theta, float t) {
 // rnd: four per-blade randoms. d3: true distance to the camera. Returns the point at height fraction t, its tangent
 // and the push w (0..1) that lights the gust. Distance tiers: flutter and twist fade out from 12 to 30 m and are
 // skipped beyond; swirl fades out from 20 to 35 m.
+// The last windBlade's reads at its root, so windFarHere can give windFar at the same root without reading them again.
+vec2 bladeUA, bladeUB; float bladeLane, bladeMood;
 void windBlade(vec2 root, vec2 face, inout vec2 side, float d3, vec4 rnd, float t, float hgt, vec3 base,
                out vec3 p, out vec3 tang, out float w) {
   if (windStyle == 0) {
@@ -95,15 +102,19 @@ void windBlade(vec2 root, vec2 face, inout vec2 side, float d3, vec4 rnd, float 
     return;
   }
   vec2 ua, ub; gustUVs(root, ua, ub);
-  float moodV = moodAt(root);
-  float push = pushFrom(textureLod(gustTex, ua, 0.0), textureLod(gustTex, ub, 0.0), rnd.x, laneAt(root), moodV);
+  float moodV = moodAt(root), laneV = laneAt(root);
+  bladeUA = ua; bladeUB = ub; bladeLane = laneV; bladeMood = moodV;
+  float push = pushFrom(textureLod(gustTex, ua, 0.0), textureLod(gustTex, ub, 0.0), rnd.x, laneV, moodV);
   w = clamp(push * ${f(LIGHT_GAIN, 2)}, 0.0, 1.0);
   // the direction wanders slowly (+-0.3 rad over about 60 m)
   float wander = 0.6 * textureLod(slowTex, root / 240.0 + vec2(uTime * 0.0015, 0.0), 0.0).g - 0.3;
   vec2 wd = vec2(cos(wander) * windDir.x - sin(wander) * windDir.y, sin(wander) * windDir.x + cos(wander) * windDir.y);
   vec2 tilt = wd * windStrength * (0.12 + 0.95 * push);
+#if NEAR_EDGE < 36
   float swirlK = windStyle == 3 ? 1.0 - smoothstep(20.0, 35.0, d3) : 0.0;
   if (swirlK > 0.0) tilt += swirlVel(root) * windStrength * 0.22 * (0.4 + push) * swirlK;
+#endif
+#if NEAR_EDGE < 31
   float near = 1.0 - smoothstep(12.0, 30.0, d3);
   if (near > 0.0) {
     // flutter: a few centimetres at the tip, side to side and a twist, a little faster than the bend
@@ -115,8 +126,9 @@ void windBlade(vec2 root, vec2 face, inout vec2 side, float d3, vec4 rnd, float 
     float tw = fl * (0.05 + 0.25 * push);
     side = vec2(cos(tw) * side.x - sin(tw) * side.y, sin(tw) * side.x + cos(tw) * side.y);
   }
+#endif
   tilt += face * mix(0.1, 0.45, rnd.y);   // rest posture: each blade droops a little its own way
-#ifdef GRASS_TOUCH
+#if defined(GRASS_TOUCH) && NEAR_EDGE < 10
   // the hand's lean (touch-field.js) adds to the wind's; a laid-over blade shows its lit side as in a gust
   if (d3 < 9.0) { vec3 tch = touchAt(root); tilt += tch.xy; w = max(w, min(tch.z * 0.55, 0.75)); }
 #endif
@@ -146,6 +158,14 @@ float windFar(vec2 p, float d, float lod) {
   vec2 ua, ub; gustUVs(p, ua, ub);
   float m = moodAt(p);
   float w = clamp(pushFrom(textureLod(gustTex, ua, lod), textureLod(gustTex, ub, lod), 0.5, laneAt(p), m) * ${f(LIGHT_GAIN, 2)}, 0.0, 1.0);
+  return mix(w, clamp(0.45 * 0.9 * m * ${f(LIGHT_GAIN, 2)}, 0.0, 1.0), smoothstep(35.0, 180.0, d) * 0.9);
+}
+
+// windFar(root, d, lod) for the root the last windBlade was given (springy styles), from its reads.
+float windFarHere(vec2 root, float d, float lod) {
+  if (windStyle == 0) return windFar(root, d, lod);
+  float m = bladeMood;
+  float w = clamp(pushFrom(textureLod(gustTex, bladeUA, lod), textureLod(gustTex, bladeUB, lod), 0.5, bladeLane, m) * ${f(LIGHT_GAIN, 2)}, 0.0, 1.0);
   return mix(w, clamp(0.45 * 0.9 * m * ${f(LIGHT_GAIN, 2)}, 0.0, 1.0), smoothstep(35.0, 180.0, d) * 0.9);
 }
 
